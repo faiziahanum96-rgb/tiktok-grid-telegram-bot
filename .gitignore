@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+storage/tmp/*
+storage/public/*
+storage/jobs/*
+storage/*.sqlite3
+!storage/tmp/.gitkeep
+!storage/public/.gitkeep
+
+cookies/
