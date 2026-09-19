@@ -139,7 +139,7 @@ async def start_trim_job(user_id, chat_id):
 
 async def _run_trim_job(user_id, chat_id, job_id, a, b):
     async with job_semaphore:
-        reporter = await TelegramProgress(chat_id).start("Auto Trim + Download")
+        reporter = await TelegramProgress(chat_id).start("Prepare Video + Download")
         try:
             progress = _thread_progress(reporter)
             work_dir, ta, tb, duration = await auto_trim_pair_async(a, b, progress)
@@ -148,13 +148,13 @@ async def _run_trim_job(user_id, chat_id, job_id, a, b):
             s.duration, s.trimmed, s.step = duration, True, "TRIMMED"
             db.upsert_job(job_id, user_id, "trimmed", s.link_a, s.link_b, duration=duration, work_dir=work_dir)
             await reporter.finish(
-                "Auto Trim selesai",
-                f"Durasi target: {duration:.1f} detik\nKedua video sudah sama panjang.\n\nTekan ▦ Grid Video untuk membuat layout A-B / B-A."
+                "Video siap",
+                f"Durasi target: {duration:.1f} detik\nInput A/B boleh beda ukuran/rasio. Saat Grid, FFmpeg akan trim + crop ke 9:16 + susun A-B / B-A dalam satu encode.\n\nTekan ▦ Grid Video untuk membuat hasil 1080×1920."
             )
             await tg.send_message(chat_id, "Pilih langkah berikutnya:", main_menu(s))
         except Exception as e:
             db.upsert_job(job_id, user_id, "failed")
-            await reporter.fail("Auto Trim gagal", str(e)[:800])
+            await reporter.fail("Persiapan video gagal", str(e)[:800])
             reset_session(user_id)
             await tg.send_message(chat_id, "Job gagal. Kamu bisa mencoba lagi.", main_menu(get_session(user_id)))
 
@@ -162,7 +162,7 @@ async def _run_trim_job(user_id, chat_id, job_id, a, b):
 async def start_grid_job(user_id, chat_id):
     s = get_session(user_id)
     if not s.trimmed_a or not s.trimmed_b or not s.work_dir:
-        await tg.send_message(chat_id, "ℹ️ Auto Trim belum dilakukan. Bot akan menjalankan Auto Trim dulu.", main_menu(s))
+        await tg.send_message(chat_id, "ℹ️ Video belum disiapkan. Bot akan menyiapkan A/B dulu.", main_menu(s))
         await start_trim_job(user_id, chat_id)
         return
     if s.result_path and os.path.exists(s.result_path):
@@ -186,7 +186,7 @@ async def _run_grid_job(user_id, chat_id, job_id, ta, tb, work_dir, duration):
             db.upsert_job(job_id, user_id, "grid_ready", result_path=out, duration=duration)
             await reporter.finish(
                 "Grid selesai",
-                f"Layout: A B / B A\nResolusi: 1080×1920\nDurasi: {duration:.1f} detik\n\nFile masih di server. Tekan ⬇️ Download Hasil jika ingin mengirimnya ke HP."
+                f"Layout: A B / B A\nResolusi output: 1080×1920 (9:16)\nDurasi: {duration:.1f} detik\n\nFile masih di server. Tekan ⬇️ Download Hasil jika ingin mengirimnya ke HP."
             )
             await tg.send_message(chat_id, "Pilih langkah berikutnya:", main_menu(s))
         except Exception as e:
@@ -272,7 +272,7 @@ async def handle_callback(callback):
         if not s.link_a or not s.link_b:
             await tg.send_message(chat_id, "❌ Masukkan dua URL terlebih dahulu.", main_menu(s)); return
         # Actual trim is part of the server render pipeline; this button starts it explicitly.
-        await tg.edit_message(chat_id, message_id, "✂️ *Auto Trim*\n\nBot akan memakai durasi video yang paling pendek sebagai target.", main_menu(s))
+        await tg.edit_message(chat_id, message_id, "✂️ *Siapkan Video*\n\nBot mengunduh A/B dan memakai durasi video yang paling pendek sebagai target. Trim final + crop 9:16 dilakukan saat Grid agar hanya encode sekali.", main_menu(s))
         await start_trim_job(user_id, chat_id)
     elif data == "grid_video":
         await start_grid_job(user_id, chat_id)

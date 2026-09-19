@@ -106,10 +106,8 @@ URL B ──┘            source B
                  min(duration A,B)
                          │
                          ▼
-                    FFmpeg trim
-                         │
-                         ▼
-                     xstack
+              FFmpeg single-pass
+          trim + scale + AB/BA grid
                          │
                          ▼
                      grid.mp4
@@ -125,8 +123,6 @@ storage/
     └── <job_id>/
         ├── source_a.mp4
         ├── source_b.mp4
-        ├── trimmed_a.mp4
-        ├── trimmed_b.mp4
         └── grid.mp4
 ```
 
@@ -135,15 +131,11 @@ Tahapan cleanup:
 ```text
 Download
   ↓
-source files
+source A/B
   ↓
-Trim
+single-pass FFmpeg: trim + scale + AB/BA grid + encode
   ↓
-delete source files
-  ↓
-Grid
-  ↓
-delete trimmed files
+delete source A/B
   ↓
 TikTok export
   ↓
