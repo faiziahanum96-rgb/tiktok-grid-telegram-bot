@@ -1,127 +1,321 @@
 # TikTok Grid Telegram Bot
 
-Bot Telegram server-side untuk mengubah **2 URL TikTok publik** menjadi video grid 2x2:
+Telegram bot untuk membuat video grid vertikal dari dua URL TikTok.
+
+Bot mengunduh dua video sumber, menyamakan durasinya, lalu membuat layout:
 
 ```text
-A B
-B A
+A | B
+-----
+B | A
 ```
 
-## Workflow
+Output akhir adalah video MP4 vertikal **1080x1920 (9:16)** yang dapat dikirim kembali melalui Telegram.
+
+## Current Status
+
+Baseline saat ini:
+
+- Telegram bot menggunakan long polling
+- Input 2 URL TikTok
+- Download utama menggunakan `yt-dlp`
+- Browser fallback menggunakan Playwright + Chromium
+- Validasi video menggunakan `ffprobe`
+- Automatic duration matching
+- FFmpeg single-pass grid rendering
+- Output H.264/AAC 1080x1920
+- SQLite job storage
+- Temporary-file cleanup
+- Telegram result download
+- Automated test suite
+
+Baseline saat ini telah diverifikasi dengan:
 
 ```text
-🎬 Input URL Video TikTok
-        ↓
-   URL A → URL B
-        ↓
-✂️ Auto Trim Video
-        ↓
-    ▦ Grid Video
-        ↓
-👁️ Preview (opsional)
-        ↓
-⬇️ Download Hasil (manual)
+11 passed
 ```
 
-Download dan FFmpeg berjalan di server. Video final **tidak otomatis dikirim ke HP**; bot hanya mengirimnya ketika tombol `⬇️ Download Hasil` ditekan.
+Affiliate automation belum menjadi bagian dari baseline ini. Fitur tersebut akan dibangun sebagai layer berikutnya tanpa membangun ulang core grid renderer.
 
-## Prasyarat Windows
+## Requirements
 
-- Python 3.11+
-- FFmpeg + ffprobe di PATH
-- Chromium untuk Playwright (dipasang dengan `python -m playwright install chromium`)
-- Telegram Bot token dari BotFather
+Direkomendasikan:
 
-## Instalasi
+- Windows 10/11
+- Python 3.12+
+- Git
+- FFmpeg + ffprobe
+- Telegram Bot Token
+
+Cek FFmpeg:
+
+```powershell
+ffmpeg -version
+ffprobe -version
+```
+
+## Installation
+
+Clone repository:
+
+```powershell
+git clone https://github.com/faiziahanum96-rgb/tiktok-grid-telegram-bot.git
+cd tiktok-grid-telegram-bot
+```
+
+Buat virtual environment:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\activate
+.\.venv\Scripts\Activate.ps1
+```
+
+Upgrade pip dan install dependency:
+
+```powershell
+python -m pip install --upgrade pip
 pip install -r requirements.txt
-python -m playwright install chromium
-copy .env.example .env
 ```
 
-Isi `.env` minimal:
-
-```env
-TELEGRAM_BOT_TOKEN=isi_token_dari_BotFather
-BOT_SECRET=ganti_dengan_secret_random
-```
-
-**Tidak perlu domain, TikTok Client Key, atau TikTok Client Secret untuk versi ini.**
-
-### TikTok downloader fallback
-
-Bot mencoba `yt-dlp` terlebih dahulu. Jika TikTok hanya mengekspos audio atau hasil tidak memiliki video stream, bot otomatis beralih ke Playwright/Chromium. Browser mengambil MP4 melalui session yang sama; signed MP4 URL tidak dikirim ke `requests`, karena URL tersebut dapat menghasilkan HTTP 403 jika dipanggil di luar browser session.
-
-Untuk instalasi baru, setelah `pip install -r requirements.txt` wajib jalankan:
+Install Chromium yang digunakan Playwright:
 
 ```powershell
 python -m playwright install chromium
 ```
 
-Jalankan:
+## Configuration
+
+Buat `.env` dari template:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Kemudian isi konfigurasi lokal di `.env`.
+
+Minimal untuk Telegram:
+
+```env
+TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN
+```
+
+`.env.example` hanya merupakan template.
+
+**Jangan commit `.env` atau credential asli.**
+
+## Running
+
+Aktifkan virtual environment:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
+
+Jalankan bot:
 
 ```powershell
 python run.py
 ```
 
-Health check:
+Health endpoint:
 
 ```text
 http://localhost:8000/health
 ```
 
-Telegram menggunakan long polling, jadi bot dapat berjalan dari PC tanpa webhook Telegram dan tanpa domain publik.
+Telegram bot menggunakan **long polling**, sehingga penggunaan lokal tidak membutuhkan public Telegram webhook.
 
-## Fitur
+## Main Workflow
 
-- Interactive Telegram Inline Keyboard.
-- Input URL Video A dan B.
-- Auto trim memakai durasi video terpendek.
-- Grid 2x2 AB-BA, output selalu 1080x1920 (9:16).
-- Input A/B boleh berbeda ukuran dan rasio. Setiap video di-scale untuk memenuhi tile 540x960 lalu center-crop ke 540x960, sehingga empat tile selalu sejajar tanpa celah/padding.
-- Processing server-side.
-- Progress bar live di Telegram untuk download A/B, render grid, dan upload hasil.
-- Optional thumbnail preview.
-- Download hasil secara manual melalui Telegram.
-- Temporary storage + TTL cleanup.
-- SQLite job metadata.
-- Batas concurrency, ukuran file, dan durasi.
+```text
+Telegram
+   |
+   v
+TikTok URL A + B
+   |
+   v
+Downloader
+   |
+   +---- yt-dlp
+   |
+   +---- Playwright/Chromium fallback
+   |
+   v
+ffprobe validation
+   |
+   v
+Duration matching
+   |
+   v
+FFmpeg grid renderer
+   |
+   v
+1080x1920 MP4
+   |
+   v
+Telegram result
+```
 
-## Catatan download
+Downloader mencoba `yt-dlp` terlebih dahulu.
 
-Telegram Bot API standar memiliki batas upload bot untuk video sekitar **50 MB**. Jika hasil grid lebih besar dari 50 MB, bot tidak akan mengirimkannya dan file tetap berada sementara di server.
+Jika TikTok tidak menyediakan video stream yang dapat digunakan melalui jalur utama, downloader dapat menggunakan browser fallback berbasis Playwright/Chromium.
+
+File hasil download diverifikasi menggunakan `ffprobe` sebelum diteruskan ke renderer.
+
+## Grid Renderer
+
+Layout output:
+
+```text
++---------+---------+
+|    A    |    B    |
++---------+---------+
+|    B    |    A    |
++---------+---------+
+```
+
+Setiap tile berukuran **540x960**.
+
+Video di-scale dan di-crop untuk mengisi tile tanpa memaksa perubahan aspect ratio.
+
+Output utama:
+
+- Resolution: `1080x1920`
+- Aspect ratio: `9:16`
+- Video codec: H.264
+- Pixel format: `yuv420p`
+- Audio: AAC
+- MP4 fast-start
+- Duration mengikuti sumber terpendek
+
+Audio menggunakan sumber A jika audio tersedia.
+
+## Testing
+
+Jalankan:
+
+```powershell
+pytest -q
+```
+
+Baseline yang telah diverifikasi:
+
+```text
+11 passed
+```
+
+Setelah perubahan pada downloader, renderer, Telegram handler, storage, atau dependency, jalankan test suite sebelum commit.
+
+## Project Structure
+
+```text
+tiktok-grid-telegram-bot/
+|
++-- app/
+|   +-- bot/
+|   +-- services/
+|   +-- storage/
+|
++-- docs/
+|   +-- ARCHITECTURE.md
+|   +-- DECISIONS.md
+|   +-- PRD.md
+|   +-- PROGRESS.md
+|   +-- PROJECT_CONTEXT.md
+|   +-- TIKTOK_DOWNLOAD_FIX.md
+|   +-- TIKTOK_DOWNLOAD_FIX_V3.md
+|
++-- storage/
++-- tests/
+|
++-- .env.example
++-- .gitignore
++-- pytest.ini
++-- requirements.txt
++-- README.md
++-- run.py
+```
 
 ## Storage
 
+Runtime data disimpan di folder `storage/`.
+
+Temporary/output files dan SQLite database tidak dimaksudkan untuk dimasukkan ke Git repository.
+
+Job lama dibersihkan berdasarkan konfigurasi TTL.
+
+## TikTok Direct Post
+
+Repository memiliki komponen dan pekerjaan historis terkait TikTok OAuth/Direct Post.
+
+Namun workflow utama baseline saat ini adalah:
+
 ```text
-source A/B
-   ↓
-single-pass: trim + scale + grid + encode
-   ↓
-hapus source
-   ↓
-grid.mp4
-   ↓
-Download Hasil (jika diminta)
-   ↓
-TTL cleanup
+TikTok sources
+      |
+      v
+Grid renderer
+      |
+      v
+MP4 result
+      |
+      v
+Telegram
 ```
 
-## TikTok export
+Direct Post **bukan requirement untuk menjalankan core grid renderer**.
 
-Integrasi Direct Post TikTok sengaja **ditunda** pada versi ini. Nantinya dapat diaktifkan kembali setelah konfigurasi TikTok Developer/OAuth dan deployment HTTPS siap.
+Jika dokumentasi historis di `docs/` berbeda dengan workflow pada README ini, gunakan README sebagai referensi baseline project saat ini.
 
-## Legal
+## Documentation
 
-Gunakan hanya konten yang berhak kamu proses/unduh dan patuhi Terms of Service serta copyright platform.
+Dokumentasi teknis, keputusan desain, progress lama, dan riwayat perbaikan downloader tersedia di:
 
-## Performance / Single-pass FFmpeg
+```text
+docs/
+```
 
-Untuk mengurangi beban CPU terutama pada VPS gratis/shared CPU, tahap persiapan tidak melakukan re-encode. Bot hanya mengunduh A/B dan membaca durasi. Saat `▦ Grid Video` dijalankan, **satu proses FFmpeg** melakukan trim ke durasi terpendek + scale/crop ke 540x960 + komposisi AB/BA + encode H.264.
+`README.md` merupakan panduan utama untuk baseline project saat ini.
 
-Pengaturan speed yang dipakai: `libx264`, `preset veryfast`, `crf 22`, auto threads, dan scale `fast_bilinear`. Download segmented memakai hingga 4 fragment secara paralel bila sumber mendukungnya.
+## Security
 
-Dengan begitu A/B tidak mengalami encode intermediate sebelum grid, sehingga CPU dan waktu proses lebih hemat.
+Jangan commit:
+
+- `.env`
+- Telegram bot token
+- TikTok client secret
+- OAuth access token
+- OAuth refresh token
+- cookies
+- private credentials lainnya
+
+Gunakan `.env.example` hanya sebagai template konfigurasi.
+
+## Development Rules
+
+Core downloader dan grid renderer yang sudah stabil harus dipertahankan.
+
+Sebelum perubahan besar:
+
+1. Pastikan kondisi Git diketahui.
+2. Jalankan test suite.
+3. Lakukan perubahan secara terukur.
+4. Jalankan test suite kembali.
+5. Review `git diff`.
+6. Commit hanya setelah baseline kembali hijau.
+
+## Next Phase
+
+Tahap pengembangan berikutnya adalah **Affiliate Automation v1**.
+
+Layer berikutnya direncanakan memanfaatkan grid renderer yang sudah ada untuk menambahkan:
+
+- metadata konten
+- hook
+- caption
+- CTA
+- hashtag
+- content queue
+- workflow publikasi yang terkontrol
+
+Core renderer tidak perlu dibangun ulang.
