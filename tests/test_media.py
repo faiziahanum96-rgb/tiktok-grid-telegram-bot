@@ -21,12 +21,18 @@ def test_auto_trim_prepares_sources_without_intermediate_reencode(monkeypatch, t
     calls = {"trim": 0, "downloads": []}
 
     def fake_download(url, out, progress=None, label="Video"):
-        from pathlib import Path
-        Path(out).write_bytes(b"fake")
+        # A/B must be different because production code now validates
+        # that distinct TikTok URLs did not resolve to identical media.
+        payload = b"fake-a" if label == "A" else b"fake-b"
+        Path(out).write_bytes(payload)
         calls["downloads"].append(label)
 
     monkeypatch.setattr(media, "_download", fake_download)
-    monkeypatch.setattr(media, "_duration", lambda path: 12.0 if path.endswith("source_a.mp4") else 9.0)
+    monkeypatch.setattr(
+        media,
+        "_duration",
+        lambda path: 12.0 if path.endswith("source_a.mp4") else 9.0,
+    )
 
     work_dir, a, b, target = media.auto_trim_pair("url-a", "url-b")
 
@@ -34,7 +40,10 @@ def test_auto_trim_prepares_sources_without_intermediate_reencode(monkeypatch, t
     assert target == 9.0
     assert a.endswith("source_a.mp4")
     assert b.endswith("source_b.mp4")
-    assert (tmp_path / work_dir.split("/")[-1]).exists() or (tmp_path / work_dir.split("\\")[-1]).exists()
+    assert (
+        (tmp_path / work_dir.split("/")[-1]).exists()
+        or (tmp_path / work_dir.split("\\")[-1]).exists()
+    )
 
     media.cleanup_work_dir(work_dir)
 
@@ -45,9 +54,11 @@ def test_render_builds_explicit_ab_ba_filtergraph(monkeypatch, tmp_path):
     commands = []
 
     monkeypatch.setattr(media, "_has_audio", lambda path: False)
+
     def fake_run(cmd, total_seconds, progress=None, timeout=None):
         commands.append(cmd)
         Path(tmp_path / "grid.mp4").write_bytes(b"fake-output")
+
     monkeypatch.setattr(media, "_run_with_progress", fake_run)
     monkeypatch.setattr(media.settings, "ffmpeg_bin", "ffmpeg")
 
@@ -81,23 +92,68 @@ def test_render_real_ffmpeg_outputs_1080x1920_and_ab_ba(tmp_path):
     b = tmp_path / "b.mp4"
     out = tmp_path / "grid.mp4"
 
-    # Deliberately use different source ratios to verify center-crop behavior.
-    subprocess.run([
-        ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=red:s=1280x720:r=24",
-        "-t", "1.2", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(a)
-    ], check=True, capture_output=True)
-    subprocess.run([
-        ffmpeg, "-y", "-f", "lavfi", "-i", "color=c=blue:s=720x1280:r=24",
-        "-t", "1.0", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(b)
-    ], check=True, capture_output=True)
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=1280x720:r=24",
+            "-t",
+            "1.2",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(a),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=720x1280:r=24",
+            "-t",
+            "1.0",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(b),
+        ],
+        check=True,
+        capture_output=True,
+    )
 
     media._render(str(a), str(b), str(out), 1.0)
 
-    probe = subprocess.run([
-        ffprobe, "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=width,height,duration",
-        "-of", "default=noprint_wrappers=1", str(out)
-    ], check=True, capture_output=True, text=True).stdout
+    probe = subprocess.run(
+        [
+            ffprobe,
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,duration",
+            "-of",
+            "default=noprint_wrappers=1",
+            str(out),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
     assert "width=1080" in probe
     assert "height=1920" in probe
     assert out.exists() and out.stat().st_size > 0
@@ -114,15 +170,22 @@ def test_download_uses_single_extraction_and_requires_video(monkeypatch, tmp_pat
     class FakeYoutubeDL:
         def __init__(self, opts):
             self.opts = opts
+
         def __enter__(self):
             return self
+
         def __exit__(self, *args):
             return False
+
         def extract_info(self, url, download=False):
             calls.append((url, download, self.opts.get("format")))
             assert download is True
             out.write_bytes(b"fake-video")
-            return {"requested_formats": [{"vcodec": "h264", "acodec": "aac"}]}
+            return {
+                "requested_formats": [
+                    {"vcodec": "h264", "acodec": "aac"}
+                ]
+            }
 
     fake_module = types.SimpleNamespace(YoutubeDL=FakeYoutubeDL)
     monkeypatch.setitem(sys.modules, "yt_dlp", fake_module)
@@ -130,12 +193,25 @@ def test_download_uses_single_extraction_and_requires_video(monkeypatch, tmp_pat
 
     class Probe:
         stdout = "video,h264,540,960\n"
-    monkeypatch.setattr(media.subprocess, "run", lambda *args, **kwargs: Probe())
 
-    media._download("https://www.tiktok.com/@u/video/1", str(out))
+    monkeypatch.setattr(
+        media.subprocess,
+        "run",
+        lambda *args, **kwargs: Probe(),
+    )
 
-    assert calls == [("https://www.tiktok.com/@u/video/1", True, "best[ext=mp4]/bv*+ba/bv*")]
+    media._download(
+        "https://www.tiktok.com/@u/video/1",
+        str(out),
+    )
 
+    assert calls == [
+        (
+            "https://www.tiktok.com/@u/video/1",
+            True,
+            "best[ext=mp4]/bv*+ba/bv*",
+        )
+    ]
 
 
 def test_download_falls_back_to_playwright_when_ytdlp_has_no_video(monkeypatch, tmp_path):
@@ -148,17 +224,45 @@ def test_download_falls_back_to_playwright_when_ytdlp_has_no_video(monkeypatch, 
     class FakeYoutubeDL:
         def __init__(self, opts):
             self.opts = opts
+
         def __enter__(self):
             return self
+
         def __exit__(self, *args):
             return False
+
         def extract_info(self, url, download=False):
-            return {"requested_formats": [{"vcodec": "none", "acodec": "aac"}]}
+            return {
+                "requested_formats": [
+                    {"vcodec": "none", "acodec": "aac"}
+                ]
+            }
 
-    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYoutubeDL))
-    monkeypatch.setattr(media, "_download_with_playwright", lambda url, out, progress=None, label="Video": Path(out).write_bytes(b"browser-video"))
+    monkeypatch.setitem(
+        sys.modules,
+        "yt_dlp",
+        types.SimpleNamespace(YoutubeDL=FakeYoutubeDL),
+    )
+
+    monkeypatch.setattr(
+        media,
+        "_download_with_playwright",
+        lambda url, out, progress=None, label="Video":
+            Path(out).write_bytes(b"browser-video"),
+    )
+
     monkeypatch.setattr(media, "_ffprobe", lambda: "ffprobe")
-    monkeypatch.setattr(media.subprocess, "run", lambda *args, **kwargs: types.SimpleNamespace(stdout="video,h264,576,1024\n"))
 
-    media._download("https://www.tiktok.com/@u/video/1", str(out))
+    monkeypatch.setattr(
+        media.subprocess,
+        "run",
+        lambda *args, **kwargs:
+            types.SimpleNamespace(stdout="video,h264,576,1024\n"),
+    )
+
+    media._download(
+        "https://www.tiktok.com/@u/video/1",
+        str(out),
+    )
+
     assert out.read_bytes() == b"browser-video"

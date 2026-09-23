@@ -19,6 +19,13 @@ class UserSession:
     trimmed: bool = False
     grid_ready: bool = False
     pending_privacy: str | None = None
+
+    affiliate_content_id: str | None = None
+    affiliate_product_name: str | None = None
+    affiliate_category: str | None = None
+    affiliate_selling_points: str | None = None
+    affiliate_target_audience: str | None = None
+
     updated_at: float = field(default_factory=time.time)
 
 _sessions: dict[str, UserSession] = {}

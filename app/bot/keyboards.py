@@ -10,6 +10,7 @@ def main_menu(s):
     if s.grid_ready and s.result_path:
         rows.append([("⬇️ Download Hasil", "download_result")])
         rows.append([("👁️ Preview", "preview")])
+        rows.append([("🛍️ Buat Draft Affiliate", "affiliate_start")])
     rows.append([("🔄 Reset / Buat Baru", "new_job")])
     rows.append([("❓ Bantuan", "help")])
     return inline_keyboard(rows)
@@ -35,3 +36,13 @@ def export_privacy_keyboard(options):
 
 def confirm_export_keyboard():
     return inline_keyboard([[('✅ Ya, Export', 'confirm_export')], [('❌ Batal', 'cancel')]])
+
+
+
+def affiliate_review_keyboard(content_id: str):
+    return inline_keyboard([
+        [
+            ("✅ Approve", f"affiliate_approve:{content_id}"),
+            ("❌ Reject", f"affiliate_reject:{content_id}"),
+        ]
+    ])

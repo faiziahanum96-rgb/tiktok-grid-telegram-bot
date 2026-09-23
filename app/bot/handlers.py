@@ -8,7 +8,14 @@ from ..config import settings
 from ..state import get_session, reset_session
 from ..services.media import validate_tiktok_url, auto_trim_pair_async, render_grid_async, cleanup_result, cleanup_work_dir, make_thumbnail
 from ..storage.database import db
-from .keyboards import main_menu, cancel_keyboard, export_privacy_keyboard, confirm_export_keyboard
+from ..affiliate.service import create_affiliate_draft, approve_affiliate_content, reject_affiliate_content
+from .keyboards import (
+    main_menu,
+    cancel_keyboard,
+    export_privacy_keyboard,
+    confirm_export_keyboard,
+    affiliate_review_keyboard,
+)
 from .telegram import tg, inline_keyboard
 
 job_semaphore = asyncio.Semaphore(settings.max_concurrent_jobs)
@@ -228,6 +235,82 @@ async def handle_message(message):
         await tg.send_message(chat_id, "✅ Video A + B siap.\n\nPilih proses:", main_menu(s))
         return
 
+    if s.step == "AFFILIATE_PRODUCT":
+        if not text:
+            await tg.send_message(chat_id, "❌ Nama produk wajib diisi.")
+            return
+
+        s.affiliate_product_name = text
+        s.step = "AFFILIATE_CATEGORY"
+
+        await tg.send_message(
+            chat_id,
+            "📦 Masukkan kategori produk.\n\nContoh: fashion pria, sepatu, skincare.",
+        )
+        return
+
+    if s.step == "AFFILIATE_CATEGORY":
+        s.affiliate_category = text
+        s.step = "AFFILIATE_SELLING_POINTS"
+
+        await tg.send_message(
+            chat_id,
+            "✨ Masukkan selling point utama.\n\nContoh: bahan adem, oversize, harga terjangkau.",
+        )
+        return
+
+    if s.step == "AFFILIATE_SELLING_POINTS":
+        s.affiliate_selling_points = text
+        s.step = "AFFILIATE_TARGET"
+
+        await tg.send_message(
+            chat_id,
+            "🎯 Siapa target pembelinya?\n\nContoh: pria 18-30 yang suka outfit casual.",
+        )
+        return
+
+    if s.step == "AFFILIATE_TARGET":
+        s.affiliate_target_audience = text
+
+        try:
+            draft = create_affiliate_draft(
+                user_id=user_id,
+                job_id=s.job_id,
+                product_name=s.affiliate_product_name,
+                category=s.affiliate_category,
+                selling_points=s.affiliate_selling_points,
+                target_audience=s.affiliate_target_audience,
+            )
+
+            s.affiliate_content_id = draft["content_id"]
+            s.step = "AFFILIATE_REVIEW"
+
+            message = (
+                "🛍️ *DRAFT AFFILIATE*\n\n"
+                f"Produk: {draft['product_name']}\n\n"
+                f"🔥 Hook:\n{draft['hook']}\n\n"
+                f"📝 Caption:\n{draft['caption']}\n\n"
+                f"👉 CTA:\n{draft['cta']}\n\n"
+                f"🏷️ Hashtag:\n{draft['hashtags']}\n\n"
+                "Status: DRAFT"
+            )
+
+            await tg.send_message(
+                chat_id,
+                message,
+                affiliate_review_keyboard(draft["content_id"]),
+            )
+
+        except Exception as exc:
+            s.step = "RESULT"
+            await tg.send_message(
+                chat_id,
+                f"❌ Gagal membuat draft affiliate: {str(exc)[:500]}",
+                main_menu(s),
+            )
+
+        return
+
     await tg.send_message(chat_id, "Pilih fitur melalui tombol di bawah.", main_menu(s))
 
 
@@ -289,6 +372,51 @@ async def handle_callback(callback):
             except OSError: pass
     elif data == "download_result":
         await download_result(user_id, chat_id)
+
+    elif data == "affiliate_start":
+        if not s.grid_ready or not s.result_path or not os.path.exists(s.result_path):
+            await tg.send_message(
+                chat_id,
+                "❌ Grid belum tersedia. Buat grid terlebih dahulu.",
+                main_menu(s),
+            )
+            return
+
+        s.step = "AFFILIATE_PRODUCT"
+
+        await tg.send_message(
+            chat_id,
+            "🛍️ *Buat Draft Affiliate*\n\nMasukkan nama produk.",
+            cancel_keyboard(),
+        )
+
+    elif data.startswith("affiliate_approve:"):
+        content_id = data.split(":", 1)[1]
+
+        approve_affiliate_content(content_id)
+
+        s.affiliate_content_id = content_id
+        s.step = "RESULT"
+
+        await tg.send_message(
+            chat_id,
+            "✅ Draft affiliate di-APPROVE.\n\nKonten tersimpan di queue dan siap untuk workflow publikasi manual.",
+            main_menu(s),
+        )
+
+    elif data.startswith("affiliate_reject:"):
+        content_id = data.split(":", 1)[1]
+
+        reject_affiliate_content(content_id)
+
+        s.affiliate_content_id = content_id
+        s.step = "RESULT"
+
+        await tg.send_message(
+            chat_id,
+            "❌ Draft affiliate di-REJECT.\n\nVideo grid tetap aman dan bisa dibuatkan draft baru.",
+            main_menu(s),
+        )
     elif data.startswith("privacy:"):
         privacy = data.split(":", 1)[1]
         s.pending_privacy = privacy
