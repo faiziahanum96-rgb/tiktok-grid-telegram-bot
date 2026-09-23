@@ -113,10 +113,12 @@ class Database:
                 VALUES(?,?,?,?,?,?,?,?,?,?)
 
                 ON CONFLICT(job_id) DO UPDATE SET
+                    link_a=COALESCE(excluded.link_a, jobs.link_a),
+                    link_b=COALESCE(excluded.link_b, jobs.link_b),
                     status=excluded.status,
-                    result_path=excluded.result_path,
-                    work_dir=excluded.work_dir,
-                    duration=excluded.duration,
+                    result_path=COALESCE(excluded.result_path, jobs.result_path),
+                    work_dir=COALESCE(excluded.work_dir, jobs.work_dir),
+                    duration=COALESCE(excluded.duration, jobs.duration),
                     updated_at=excluded.updated_at
                 """,
                 (

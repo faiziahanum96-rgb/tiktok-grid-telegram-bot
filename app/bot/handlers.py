@@ -339,8 +339,24 @@ async def handle_callback(callback):
         print(f"telegram callback ack warning: {exc}")
 
     if data == "input_urls":
+        # Starting URL input always means a completely fresh media job.
+        # Telegram keeps old inline keyboards clickable, so never reuse
+        # job_id/result_path/work files from a previous completed job.
+        if s.result_path:
+            cleanup_result(s.result_path)
+        if s.work_dir:
+            cleanup_work_dir(s.work_dir)
+
+        reset_session(user_id)
+        s = get_session(user_id)
         s.step = "WAIT_URL_A"
-        await tg.edit_message(chat_id, message_id, "🎬 *Input URL Video TikTok*\n\nKirim URL TikTok pertama (Video A).", cancel_keyboard())
+
+        await tg.edit_message(
+            chat_id,
+            message_id,
+            "🎬 *Input URL Video TikTok*\n\nKirim URL TikTok pertama (Video A).",
+            cancel_keyboard(),
+        )
     elif data == "new_job":
         if s.result_path:
             cleanup_result(s.result_path)
