@@ -115,9 +115,9 @@ def create_affiliate_draft(
     }
 
 
-def approve_affiliate_content(content_id: str):
-    db.update_affiliate_status(content_id, "approved")
+def approve_affiliate_content(content_id: str, user_id: str):
+    return db.update_affiliate_status(content_id, "approved", user_id)
 
 
-def reject_affiliate_content(content_id: str):
-    db.update_affiliate_status(content_id, "rejected")
+def reject_affiliate_content(content_id: str, user_id: str):
+    return db.update_affiliate_status(content_id, "rejected", user_id)

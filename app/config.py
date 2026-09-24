@@ -4,6 +4,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     app_base_url: str = "http://localhost:8000"
     bot_secret: str = "change-me"
+    automation_api_secret: str = ""
     telegram_bot_token: str = ""
     telegram_poll_timeout: int = 30
     telegram_api_base: str = "https://api.telegram.org"

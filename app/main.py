@@ -9,6 +9,7 @@ from .config import settings
 from .storage.database import db
 from .bot.telegram import tg
 from .bot.handlers import dispatch_update
+from .affiliate.api import router as automation_router
 
 
 def ensure_dirs():
@@ -71,9 +72,9 @@ async def lifespan(app):
 
 
 app = FastAPI(title="TikTok Grid Telegram Bot", lifespan=lifespan)
+app.include_router(automation_router)
 
 
 @app.get("/health")
 async def health():
     return {"status": "ok", "telegram_configured": bool(settings.telegram_bot_token)}
-

@@ -409,7 +409,9 @@ async def handle_callback(callback):
     elif data.startswith("affiliate_approve:"):
         content_id = data.split(":", 1)[1]
 
-        approve_affiliate_content(content_id)
+        if not approve_affiliate_content(content_id, user_id):
+            await tg.send_message(chat_id, "❌ Draft tidak tersedia atau sudah direview.")
+            return
 
         s.affiliate_content_id = content_id
         s.step = "RESULT"
@@ -423,7 +425,9 @@ async def handle_callback(callback):
     elif data.startswith("affiliate_reject:"):
         content_id = data.split(":", 1)[1]
 
-        reject_affiliate_content(content_id)
+        if not reject_affiliate_content(content_id, user_id):
+            await tg.send_message(chat_id, "❌ Draft tidak tersedia atau sudah direview.")
+            return
 
         s.affiliate_content_id = content_id
         s.step = "RESULT"

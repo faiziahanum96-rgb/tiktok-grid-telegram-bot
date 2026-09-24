@@ -1,5 +1,6 @@
 import sqlite3
 import time
+import json
 from pathlib import Path
 
 from ..config import settings
@@ -82,6 +83,34 @@ class Database:
                     "ALTER TABLE jobs ADD COLUMN work_dir TEXT"
                 )
 
+            # Additive schema: no existing table or row is rewritten.
+            c.executescript("""
+                CREATE TABLE IF NOT EXISTS product_candidates (
+                    job_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    external_product_id TEXT,
+                    product_name TEXT NOT NULL,
+                    product_url TEXT,
+                    relevance_score REAL NOT NULL,
+                    confidence REAL NOT NULL,
+                    match_reasons TEXT NOT NULL,
+                    commission_pct REAL,
+                    match_status TEXT NOT NULL,
+                    review_state TEXT NOT NULL DEFAULT 'pending',
+                    review_reason TEXT,
+                    review_idempotency_key TEXT,
+                    input_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (job_id, candidate_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_candidates_job
+                ON product_candidates(job_id, user_id, updated_at DESC);
+            """)
+
     def upsert_job(
         self,
         job_id,
@@ -141,6 +170,93 @@ class Database:
                 "SELECT * FROM jobs WHERE job_id=?",
                 (job_id,),
             ).fetchone()
+
+    def upsert_candidate(self, job_id, user_id, candidate, relevance, confidence,
+                         reasons, match_status):
+        """Atomic retry-safe upsert. Reviewed records cannot be overwritten."""
+        payload = candidate.model_dump(mode="json")
+        canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        now = time.time()
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            job = c.execute("SELECT user_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if not job or job["user_id"] != user_id:
+                raise ValueError("job_not_found")
+            current = c.execute(
+                "SELECT * FROM product_candidates WHERE job_id=? AND candidate_id=?",
+                (job_id, candidate.candidate_id),
+            ).fetchone()
+            if current:
+                if current["input_json"] == canonical:
+                    return dict(current)
+                if current["review_state"] != "pending":
+                    raise ValueError("reviewed_candidate")
+                c.execute("""UPDATE product_candidates SET
+                    platform=?, source=?, external_product_id=?, product_name=?, product_url=?,
+                    relevance_score=?, confidence=?, match_reasons=?, commission_pct=?,
+                    match_status=?, input_json=?, updated_at=?
+                    WHERE job_id=? AND candidate_id=?""", (
+                    candidate.platform, candidate.source, candidate.external_product_id,
+                    candidate.product_name, candidate.product_url, relevance,
+                    confidence, json.dumps(reasons, ensure_ascii=False),
+                    candidate.commission_pct, match_status, canonical, now,
+                    job_id, candidate.candidate_id,
+                ))
+            else:
+                c.execute("""INSERT INTO product_candidates (
+                    job_id, candidate_id, user_id, platform, source, external_product_id,
+                    product_name, product_url, relevance_score, confidence, match_reasons,
+                    commission_pct, match_status, input_json, created_at, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                    job_id, candidate.candidate_id, user_id, candidate.platform, candidate.source,
+                    candidate.external_product_id, candidate.product_name, candidate.product_url,
+                    relevance, confidence,
+                    json.dumps(reasons, ensure_ascii=False),
+                    candidate.commission_pct, match_status, canonical, now, now,
+                ))
+            return dict(c.execute(
+                "SELECT * FROM product_candidates WHERE job_id=? AND candidate_id=?",
+                (job_id, candidate.candidate_id),
+            ).fetchone())
+
+    def list_candidates(self, job_id, user_id):
+        with self._connect() as c:
+            return [dict(row) for row in c.execute(
+                "SELECT * FROM product_candidates WHERE job_id=? AND user_id=? "
+                "ORDER BY relevance_score DESC, confidence DESC, candidate_id ASC",
+                (job_id, user_id),
+            ).fetchall()]
+
+    def review_candidate(self, job_id, candidate_id, user_id, decision, key, reason):
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            job = c.execute("SELECT user_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if not job or job["user_id"] != user_id:
+                raise ValueError("job_not_found")
+            row = c.execute(
+                "SELECT * FROM product_candidates WHERE job_id=? AND candidate_id=? AND user_id=?",
+                (job_id, candidate_id, user_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("candidate_not_found")
+            if row["review_state"] != "pending":
+                if (row["review_idempotency_key"] == key
+                        and row["review_state"] == decision
+                        and row["review_reason"] == reason):
+                    return dict(row)
+                raise ValueError("invalid_transition")
+            if decision not in {"approved", "rejected"}:
+                raise ValueError("invalid_transition")
+            status = "matched" if decision == "approved" else "rejected"
+            c.execute("""UPDATE product_candidates SET review_state=?, match_status=?,
+                review_reason=?, review_idempotency_key=?, updated_at=?
+                WHERE job_id=? AND candidate_id=?""", (
+                decision, status, reason, key, time.time(), job_id, candidate_id,
+            ))
+            return dict(c.execute(
+                "SELECT * FROM product_candidates WHERE job_id=? AND candidate_id=?",
+                (job_id, candidate_id),
+            ).fetchone())
 
     def latest_job(self, user_id):
         with self._connect() as c:
@@ -311,22 +427,27 @@ class Database:
         self,
         content_id: str,
         status: str,
+        user_id: str | None = None,
     ):
+        if status not in {"approved", "rejected"} or not user_id:
+            raise ValueError("A draft owner and a valid decision are required")
         now = time.time()
 
         with self._connect() as c:
-            c.execute(
+            result = c.execute(
                 """
                 UPDATE affiliate_content
                 SET status=?, updated_at=?
-                WHERE content_id=?
+                WHERE content_id=? AND user_id=? AND status='draft'
                 """,
                 (
                     status,
                     now,
                     content_id,
+                    user_id,
                 ),
             )
+            return result.rowcount == 1
 
     def list_affiliate_content(
         self,
@@ -384,6 +505,11 @@ class Database:
                 WHERE updated_at<?
                 """,
                 (cutoff,),
+            )
+
+            c.executemany(
+                "DELETE FROM product_candidates WHERE job_id=?",
+                ((row["job_id"],) for row in rows),
             )
 
         return rows
