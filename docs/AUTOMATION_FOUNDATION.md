@@ -21,7 +21,7 @@ All routes use `/internal/v1` and require both headers above.
 
 | Method | Route | Result |
 | --- | --- | --- |
-| GET | `/jobs/{job_id}` | Job metadata and status; no local filesystem paths. |
+| GET | `/jobs/{job_id}` | Job metadata, status and `media_available`; no local filesystem paths. |
 | PUT | `/jobs/{job_id}/candidates/{candidate_id}` | Insert or replace an unreviewed candidate. The URL and body IDs must match. |
 | GET | `/jobs/{job_id}/candidates` | Candidates sorted by relevance, confidence, then ID. |
 | PUT | `/jobs/{job_id}/candidates/{candidate_id}/review` | Record an approved or rejected human decision. |
@@ -85,10 +85,29 @@ of the internal secret alone does not prove a human acted.
 `product_candidates` is an additive SQLite table keyed by `(job_id,
 candidate_id)`. It stores owner, source/platform, product metadata, numeric
 scores, reasons as JSON, derived status, review state, retry key, and timestamps.
-Existing `jobs` and `affiliate_content` rows remain in place. Candidates are
-removed with expired jobs by the existing cleanup loop; the configured default
-job TTL is 30 minutes. Longer analysis or manual queues will require an
-explicit retention policy before production orchestration uses them.
+Existing `jobs` and `affiliate_content` rows remain in place. No schema change
+is needed for the retention separation.
+
+Media files and job metadata have independent retention settings:
+
+| Environment variable | Default | Effect |
+| --- | --- | --- |
+| `MEDIA_TTL_MINUTES` | 30 (if unset, uses legacy `JOB_TTL_MINUTES`, default 30) | Remove tracked rendered files and temporary download directories after the job's last update. |
+| `METADATA_RETENTION_DAYS` | 90 | Remove old jobs and candidates only after media is gone and neither candidates nor linked affiliate drafts have recent activity. |
+
+Media cleanup clears `jobs.result_path` and `jobs.work_dir` without deleting
+the job, candidate, matching result or review. An absent file is also treated
+as unavailable before cleanup runs. `GET /jobs/{job_id}` returns
+`media_available=false` and the legacy `result_available=false` when the file
+is gone. The job status still describes processing history (`grid_ready` can
+coexist with unavailable media). API clients should check media availability
+before attempting a download or another operation requiring the file.
+
+Metadata retention is a separate policy. It deletes a job and its candidates
+after 90 days of inactivity only once its media paths have been cleared; recent
+candidate or affiliate draft activity postpones deletion. Affiliate draft rows
+are not deleted by this policy. Set a longer retention period before using
+long-lived manual queues. The cleanup loop runs once per minute.
 
 The legacy Telegram draft approval now checks the owner and only allows a
 `draft` row to transition once. No Telegram menu or media processing changes

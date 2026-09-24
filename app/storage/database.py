@@ -486,33 +486,46 @@ class Database:
                 ),
             ).fetchall()
 
-    def expire_jobs(self, ttl_seconds: int):
+    def expired_media(self, ttl_seconds: int):
         cutoff = time.time() - ttl_seconds
-
         with self._connect() as c:
-            rows = c.execute(
+            return c.execute(
                 """
                 SELECT job_id, result_path, work_dir
                 FROM jobs
-                WHERE updated_at<?
+                WHERE updated_at<? AND (result_path IS NOT NULL OR work_dir IS NOT NULL)
                 """,
                 (cutoff,),
             ).fetchall()
 
+    def clear_media_path(self, job_id: str, field: str, path: str):
+        if field not in {"result_path", "work_dir"}:
+            raise ValueError("invalid media field")
+        with self._connect() as c:
+            # Guard against overwriting a path that a concurrent job changed.
             c.execute(
-                """
-                DELETE FROM jobs
-                WHERE updated_at<?
-                """,
-                (cutoff,),
+                f"UPDATE jobs SET {field}=NULL WHERE job_id=? AND {field}=?",
+                (job_id, path),
             )
 
-            c.executemany(
-                "DELETE FROM product_candidates WHERE job_id=?",
-                ((row["job_id"],) for row in rows),
-            )
-
-        return rows
+    def expire_metadata(self, retention_seconds: int):
+        """Separate long-term retention, based on job and related activity."""
+        cutoff = time.time() - retention_seconds
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            rows = c.execute("""
+                SELECT job_id FROM jobs AS j WHERE j.updated_at<?
+                AND NOT EXISTS (SELECT 1 FROM product_candidates AS p
+                                WHERE p.job_id=j.job_id AND p.updated_at>=?)
+                AND NOT EXISTS (SELECT 1 FROM affiliate_content AS a
+                                WHERE a.job_id=j.job_id AND a.updated_at>=?)
+                AND j.result_path IS NULL AND j.work_dir IS NULL
+            """, (cutoff, cutoff, cutoff)).fetchall()
+            c.executemany("DELETE FROM product_candidates WHERE job_id=?",
+                          ((row["job_id"],) for row in rows))
+            c.executemany("DELETE FROM jobs WHERE job_id=?",
+                          ((row["job_id"],) for row in rows))
+            return len(rows)
 
 
 db = Database()

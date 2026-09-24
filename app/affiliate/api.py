@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import os
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
@@ -51,7 +52,10 @@ def get_job(job_id: str, user_id: str = Depends(actor)):
     return {key: job[key] for key in (
         "job_id", "user_id", "status", "link_a", "link_b", "duration",
         "created_at", "updated_at",
-    )} | {"result_available": bool(job["result_path"])}
+    )} | {
+        "media_available": bool(job["result_path"] and os.path.isfile(job["result_path"])),
+        "result_available": bool(job["result_path"] and os.path.isfile(job["result_path"])),
+    }
 
 
 @router.put("/jobs/{job_id}/candidates/{candidate_id}")

@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException
@@ -36,16 +37,29 @@ async def telegram_polling():
             await asyncio.sleep(3)
 
 
+def cleanup_once():
+    rows = db.expired_media(settings.effective_media_ttl_minutes * 60)
+    for row in rows:
+        if row["result_path"]:
+            try:
+                os.remove(row["result_path"])
+            except FileNotFoundError:
+                pass
+            db.clear_media_path(row["job_id"], "result_path", row["result_path"])
+        if row["work_dir"]:
+            try:
+                shutil.rmtree(row["work_dir"])
+            except FileNotFoundError:
+                pass
+            db.clear_media_path(row["job_id"], "work_dir", row["work_dir"])
+    db.expire_metadata(settings.metadata_retention_days * 86400)
+
+
 async def cleanup_loop():
     while True:
         try:
             await asyncio.sleep(60)
-            rows = db.expire_jobs(settings.job_ttl_minutes * 60)
-            for row in rows:
-                path = row["result_path"]
-                if path:
-                    try: os.remove(path)
-                    except OSError: pass
+            await asyncio.to_thread(cleanup_once)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

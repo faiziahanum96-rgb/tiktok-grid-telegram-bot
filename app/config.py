@@ -14,7 +14,10 @@ class Settings(BaseSettings):
     max_video_mb: int = 200
     max_video_duration_sec: int = 180
     max_concurrent_jobs: int = 2
+    # JOB_TTL_MINUTES remains a fallback for existing VPS environments.
     job_ttl_minutes: int = 30
+    media_ttl_minutes: int | None = None
+    metadata_retention_days: int = 90
     send_preview_by_default: bool = False
 
     tiktok_client_key: str = ""
@@ -29,6 +32,10 @@ class Settings(BaseSettings):
     database_path: str = "./storage/bot.sqlite3"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    @property
+    def effective_media_ttl_minutes(self) -> int:
+        return self.media_ttl_minutes if self.media_ttl_minutes is not None else self.job_ttl_minutes
 
 
 settings = Settings()

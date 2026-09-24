@@ -176,6 +176,8 @@ async def start_grid_job(user_id, chat_id):
         await tg.send_message(chat_id, f"✅ Grid sudah siap. Durasi {s.duration:.1f} detik.", main_menu(s))
         return
     s.step = "RENDERING"
+    # Refresh media retention clock before using the temporary source directory.
+    db.upsert_job(s.job_id, user_id, "rendering")
     asyncio.create_task(_run_grid_job(user_id, chat_id, s.job_id, s.trimmed_a, s.trimmed_b, s.work_dir, s.duration))
 
 

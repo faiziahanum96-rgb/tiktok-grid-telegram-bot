@@ -242,7 +242,11 @@ Runtime data disimpan di folder `storage/`.
 
 Temporary/output files dan SQLite database tidak dimaksudkan untuk dimasukkan ke Git repository.
 
-Job lama dibersihkan berdasarkan konfigurasi TTL.
+File media lama dibersihkan berdasarkan `MEDIA_TTL_MINUTES` (default 30 menit).
+Metadata job dan kandidat tetap tersedia setelah file dihapus; retensinya diatur
+terpisah melalui `METADATA_RETENTION_DAYS` (default 90 hari). Konfigurasi lama
+`JOB_TTL_MINUTES` tetap digunakan sebagai fallback jika `MEDIA_TTL_MINUTES`
+belum diisi. Lihat `docs/AUTOMATION_FOUNDATION.md` untuk detailnya.
 
 ## TikTok Direct Post
 
