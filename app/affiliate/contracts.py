@@ -33,7 +33,7 @@ class CandidateInput(BaseModel):
     external_product_id: str | None = Field(default=None, max_length=255)
     product_name: str = Field(min_length=1, max_length=500)
     product_url: str | None = Field(default=None, max_length=2048)
-    content_keywords: list[str] = Field(min_length=1, max_length=30)
+    content_keywords: list[str] = Field(default_factory=list, max_length=30)
     product_keywords: list[str] = Field(default_factory=list, max_length=30)
     commission_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
@@ -60,19 +60,29 @@ class ReviewInput(BaseModel):
     reason: str | None = Field(default=None, max_length=1000)
 
 
-def assess_candidate(candidate: CandidateInput) -> tuple[float, float, list[str], MatchStatus]:
+def assess_candidate(candidate: CandidateInput, analysis: dict | None = None) -> tuple[float, float, list[str], MatchStatus]:
     """Conservative lexical baseline; no score is accepted from the caller."""
     def terms(values: list[str]) -> set[str]:
-        return {token for value in values for token in re.findall(r"\w+", value.casefold())
+        return {token for value in values for token in re.findall(r"\w+", value.casefold().replace("_", " "))
                 if len(token) >= 3}
 
-    content = terms(candidate.content_keywords)
+    if analysis and analysis["analysis_status"] == "completed":
+        import json
+        content_fields = ([analysis["category"]] + [
+            item for field in ("keywords", "objects", "attributes", "contexts")
+            for item in json.loads(analysis[field])
+        ])
+    else:
+        content_fields = candidate.content_keywords
+    content = terms(content_fields)
     product = terms([candidate.product_name, *candidate.product_keywords])
     shared = sorted(content & product)
     relevance = round(len(shared) / len(content), 4) if content else 0.0
     # One coincidental word is weak evidence. Even a perfect keyword match
     # cannot exceed 0.85 confidence without a richer analysis model.
     confidence = min(0.85, round(0.30 + 0.15 * len(shared), 4)) if shared else 0.0
+    if analysis and analysis["analysis_status"] == "completed":
+        confidence = min(confidence, analysis["confidence"])
     reasons = ([f"Kata kunci konten dan produk cocok: {', '.join(shared[:10])}"]
                if shared else ["Belum ada kecocokan kata kunci konten dan produk"])
     status = (MatchStatus.ELIGIBLE if relevance >= MIN_RELEVANCE

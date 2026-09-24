@@ -25,6 +25,8 @@ All routes use `/internal/v1` and require both headers above.
 | PUT | `/jobs/{job_id}/candidates/{candidate_id}` | Insert or replace an unreviewed candidate. The URL and body IDs must match. |
 | GET | `/jobs/{job_id}/candidates` | Candidates sorted by relevance, confidence, then ID. |
 | PUT | `/jobs/{job_id}/candidates/{candidate_id}/review` | Record an approved or rejected human decision. |
+| GET | `/jobs/{job_id}/analysis` | Read structured content analysis and status. |
+| PUT | `/jobs/{job_id}/analysis` | Submit or retry a validated analysis state. |
 
 Unknown or foreign jobs return 404. Candidate submission requires a `trimmed`
 or `grid_ready` job; otherwise it returns 409. A reviewed candidate cannot be
@@ -56,7 +58,51 @@ matched content terms divided by content terms; confidence starts at 0.30,
 adds 0.15 per matched term, and is capped at 0.85. Missing matches yield zero
 confidence. Neither score nor match status is accepted from the caller.
 Semantic analysis and independent verification of upstream keywords are future
-work.
+work. If completed structured analysis exists, matching uses its `category`,
+`keywords`, `objects`, `attributes`, and `contexts` in Python. Explicit
+`content_keywords` remain supported for older clients. Without completed
+analysis, omitting them returns 409 `analysis_not_ready`. Matching confidence
+is capped by the confidence of the structured analysis.
+
+## Content analysis v1
+
+Example `PUT /jobs/{job_id}/analysis` payload:
+
+```json
+{
+  "analysis_status": "completed",
+  "provider": "manual",
+  "provider_model": null,
+  "category": "fashion_pria",
+  "subcategories": ["tshirt"],
+  "objects": ["kaos"],
+  "attributes": ["hitam", "oversized", "casual"],
+  "contexts": ["streetwear"],
+  "keywords": ["kaos pria", "kaos oversized", "kaos hitam"],
+  "summary": "Pria mengenakan kaos hitam oversized bergaya casual streetwear.",
+  "confidence": 0.91
+}
+```
+
+`pending` needs `analysis_status` and `provider`; `failed` also needs
+`failure_reason`. Neither accepts content fields. `completed` requires
+category, summary, confidence (0–1), and keywords or objects. GET returns
+`job_id`, status, provider, provider_model, content fields, confidence,
+failure_reason, created_at and updated_at. Unknown analysis returns 404
+`analysis_not_found` while media exists. Without media and without analysis,
+GET/PUT return 409 `media_unavailable`. An in-flight pending analysis can
+still be marked failed after media disappears.
+
+Allowed transitions: `pending → completed/failed`, `failed → pending` for
+retry. The first submission can be pending, completed or failed while media
+exists. A completed result cannot be overwritten. An identical PUT returns
+the stored row and timestamps, including after media expires.
+
+`ContentAnalysisProvider` in `app/affiliate/content_analysis.py` defines
+`analyze(job_id, media_path) -> ContentAnalysisInput` for future adapters.
+`ManualContentAnalysisProvider` makes no network calls. Future AI adapters
+can produce a validated result for the same API and storage contract. No AI
+provider call, model installation or provider key is included in v1.
 
 Python assigns `eligible` only when relevance is at least 0.70 **and** confidence
 is at least 0.75. Otherwise it assigns `needs_review`, irrespective of
@@ -85,15 +131,16 @@ of the internal secret alone does not prove a human acted.
 `product_candidates` is an additive SQLite table keyed by `(job_id,
 candidate_id)`. It stores owner, source/platform, product metadata, numeric
 scores, reasons as JSON, derived status, review state, retry key, and timestamps.
-Existing `jobs` and `affiliate_content` rows remain in place. No schema change
-is needed for the retention separation.
+Existing `jobs` and `affiliate_content` rows remain in place. New
+`content_analysis` stores one row per job, with owner, provider, status,
+structured fields (lists as JSON), retry comparison input and timestamps.
 
 Media files and job metadata have independent retention settings:
 
 | Environment variable | Default | Effect |
 | --- | --- | --- |
 | `MEDIA_TTL_MINUTES` | 30 (if unset, uses legacy `JOB_TTL_MINUTES`, default 30) | Remove tracked rendered files and temporary download directories after the job's last update. |
-| `METADATA_RETENTION_DAYS` | 90 | Remove old jobs and candidates only after media is gone and neither candidates nor linked affiliate drafts have recent activity. |
+| `METADATA_RETENTION_DAYS` | 90 | Remove old jobs, candidates and analysis only after media is gone and no related metadata has recent activity. |
 
 Media cleanup clears `jobs.result_path` and `jobs.work_dir` without deleting
 the job, candidate, matching result or review. An absent file is also treated
@@ -103,9 +150,9 @@ is gone. The job status still describes processing history (`grid_ready` can
 coexist with unavailable media). API clients should check media availability
 before attempting a download or another operation requiring the file.
 
-Metadata retention is a separate policy. It deletes a job and its candidates
+Metadata retention is a separate policy. It deletes a job, its candidates and analysis
 after 90 days of inactivity only once its media paths have been cleared; recent
-candidate or affiliate draft activity postpones deletion. Affiliate draft rows
+candidate, analysis or affiliate draft activity postpones deletion. Affiliate draft rows
 are not deleted by this policy. Set a longer retention period before using
 long-lived manual queues. The cleanup loop runs once per minute.
 

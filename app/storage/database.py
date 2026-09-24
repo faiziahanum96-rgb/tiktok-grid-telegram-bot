@@ -109,6 +109,27 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_candidates_job
                 ON product_candidates(job_id, user_id, updated_at DESC);
+                CREATE TABLE IF NOT EXISTS content_analysis (
+                    job_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    analysis_status TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    provider_model TEXT,
+                    category TEXT,
+                    subcategories TEXT NOT NULL,
+                    objects TEXT NOT NULL,
+                    attributes TEXT NOT NULL,
+                    contexts TEXT NOT NULL,
+                    keywords TEXT NOT NULL,
+                    summary TEXT,
+                    confidence REAL,
+                    failure_reason TEXT,
+                    input_json TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_analysis_owner
+                ON content_analysis(user_id, updated_at DESC);
             """)
 
     def upsert_job(
@@ -171,10 +192,61 @@ class Database:
                 (job_id,),
             ).fetchone()
 
+    def get_analysis(self, job_id: str, user_id: str):
+        with self._connect() as c:
+            row = c.execute(
+                "SELECT * FROM content_analysis WHERE job_id=? AND user_id=?",
+                (job_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_analysis(self, job_id: str, user_id: str, submission):
+        payload = submission.model_dump(mode="json")
+        canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        now = time.time()
+        with self._connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            job = c.execute("SELECT user_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if not job or job["user_id"] != user_id:
+                raise ValueError("job_not_found")
+            old = c.execute("SELECT * FROM content_analysis WHERE job_id=?", (job_id,)).fetchone()
+            if old and old["input_json"] == canonical:
+                return dict(old)
+            new_status = submission.analysis_status.value
+            if old and (old["analysis_status"], new_status) not in {
+                    ("pending", "completed"), ("pending", "failed"), ("failed", "pending")}:
+                raise ValueError("invalid_transition")
+            values = (
+                new_status, submission.provider, submission.provider_model,
+                submission.category, json.dumps(submission.subcategories, ensure_ascii=False),
+                json.dumps(submission.objects, ensure_ascii=False),
+                json.dumps(submission.attributes, ensure_ascii=False),
+                json.dumps(submission.contexts, ensure_ascii=False),
+                json.dumps(submission.keywords, ensure_ascii=False),
+                submission.summary, submission.confidence, submission.failure_reason,
+                canonical, now,
+            )
+            if old:
+                c.execute("""UPDATE content_analysis SET analysis_status=?, provider=?,
+                    provider_model=?, category=?, subcategories=?, objects=?, attributes=?,
+                    contexts=?, keywords=?, summary=?, confidence=?, failure_reason=?,
+                    input_json=?, updated_at=? WHERE job_id=?""", (*values, job_id))
+            else:
+                c.execute("""INSERT INTO content_analysis (job_id, user_id,
+                    analysis_status, provider, provider_model, category, subcategories,
+                    objects, attributes, contexts, keywords, summary, confidence,
+                    failure_reason, input_json, updated_at, created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (job_id, user_id, *values, now))
+            return dict(c.execute("SELECT * FROM content_analysis WHERE job_id=?",
+                                  (job_id,)).fetchone())
+
     def upsert_candidate(self, job_id, user_id, candidate, relevance, confidence,
-                         reasons, match_status):
+                         reasons, match_status, analysis_fingerprint=None):
         """Atomic retry-safe upsert. Reviewed records cannot be overwritten."""
         payload = candidate.model_dump(mode="json")
+        if analysis_fingerprint is not None:
+            payload["analysis_fingerprint"] = analysis_fingerprint
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         now = time.time()
         with self._connect() as c:
@@ -519,8 +591,12 @@ class Database:
                                 WHERE p.job_id=j.job_id AND p.updated_at>=?)
                 AND NOT EXISTS (SELECT 1 FROM affiliate_content AS a
                                 WHERE a.job_id=j.job_id AND a.updated_at>=?)
+                AND NOT EXISTS (SELECT 1 FROM content_analysis AS x
+                                WHERE x.job_id=j.job_id AND x.updated_at>=?)
                 AND j.result_path IS NULL AND j.work_dir IS NULL
-            """, (cutoff, cutoff, cutoff)).fetchall()
+            """, (cutoff, cutoff, cutoff, cutoff)).fetchall()
+            c.executemany("DELETE FROM content_analysis WHERE job_id=?",
+                          ((row["job_id"],) for row in rows))
             c.executemany("DELETE FROM product_candidates WHERE job_id=?",
                           ((row["job_id"],) for row in rows))
             c.executemany("DELETE FROM jobs WHERE job_id=?",

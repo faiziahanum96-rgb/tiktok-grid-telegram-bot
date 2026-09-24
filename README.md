@@ -248,6 +248,10 @@ terpisah melalui `METADATA_RETENTION_DAYS` (default 90 hari). Konfigurasi lama
 `JOB_TTL_MINUTES` tetap digunakan sebagai fallback jika `MEDIA_TTL_MINUTES`
 belum diisi. Lihat `docs/AUTOMATION_FOUNDATION.md` untuk detailnya.
 
+Structured content analysis juga disimpan sebagai metadata per job dan tetap
+tersedia setelah file media dibersihkan. API dan kontrak provider dijelaskan
+di `docs/AUTOMATION_FOUNDATION.md`; belum ada provider AI yang aktif.
+
 ## TikTok Direct Post
 
 Repository memiliki komponen dan pekerjaan historis terkait TikTok OAuth/Direct Post.
