@@ -10,6 +10,7 @@ def main_menu(s):
     if s.grid_ready and s.result_path:
         rows.append([("⬇️ Download Hasil", "download_result")])
         rows.append([("👁️ Preview", "preview")])
+        rows.append([("📤 Export ke TikTok", "export")])
     rows.append([("🔄 Reset / Buat Baru", "new_job")])
     rows.append([("❓ Bantuan", "help")])
     return inline_keyboard(rows)
