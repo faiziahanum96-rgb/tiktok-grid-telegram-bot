@@ -280,7 +280,11 @@ def _download_with_playwright(
         raise RuntimeError("browser download tidak memiliki video stream")
 
 def _ffprobe():
-    return shutil.which("ffprobe") or settings.ffmpeg_bin
+    # Previously this fell back to the ffmpeg binary name when ffprobe was
+    # missing, which made every probe call fail confusingly. Fall back to the
+    # plain "ffprobe" command name instead, so a missing ffprobe surfaces as
+    # a clear FileNotFoundError.
+    return shutil.which("ffprobe") or "ffprobe"
 
 
 def _duration(path: str) -> float:

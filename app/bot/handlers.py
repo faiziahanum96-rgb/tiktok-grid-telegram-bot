@@ -7,6 +7,7 @@ from pathlib import Path
 from ..config import settings
 from ..state import get_session, reset_session
 from ..services.media import validate_tiktok_url, auto_trim_pair_async, render_grid_async, cleanup_result, cleanup_work_dir, make_thumbnail
+from ..services.tiktok import connect_url, creator_info, direct_post_file, refresh_access_token, wait_publish, TikTokError
 from ..storage.database import db
 from .keyboards import main_menu, cancel_keyboard, export_privacy_keyboard, confirm_export_keyboard
 from .telegram import tg, inline_keyboard
@@ -289,6 +290,8 @@ async def handle_callback(callback):
             except OSError: pass
     elif data == "download_result":
         await download_result(user_id, chat_id)
+    elif data == "export":
+        await start_export(user_id, chat_id)
     elif data.startswith("privacy:"):
         privacy = data.split(":", 1)[1]
         s.pending_privacy = privacy
@@ -338,6 +341,108 @@ async def download_result(user_id, chat_id):
     except Exception as e:
         await reporter.fail("Upload gagal", str(e)[:800])
         await tg.send_message(chat_id, "❌ Gagal mengirim video hasil.", main_menu(s))
+
+
+async def _fresh_access_token(user_id):
+    """Return a usable TikTok access token, refreshing it when expired.
+
+    Returns None when there is no stored token, or when the token is expired
+    and cannot be refreshed (no refresh token stored).
+    """
+    token = db.get_token(user_id)
+    if not token:
+        return None
+    access = token["access_token"]
+    if token.get("expires_at") and token["expires_at"] <= time.time() + 60:
+        if not token.get("refresh_token"):
+            return None
+        refreshed = await refresh_access_token(token["refresh_token"])
+        db.save_token(user_id, refreshed)
+        access = refreshed["access_token"]
+    return access
+
+
+async def start_export(user_id, chat_id):
+    """Entry point for TikTok Direct Post (PRD §6, D-005).
+
+    If no TikTok account is linked yet, send the OAuth connect link.
+    Otherwise show the privacy options from TikTok creator info.
+    """
+    s = get_session(user_id)
+    if not s.result_path or not os.path.exists(s.result_path):
+        await tg.send_message(chat_id, "❌ Hasil sudah expired. Buat grid baru.", main_menu(s))
+        return
+    token = db.get_token(user_id)
+    if not token:
+        try:
+            url = connect_url(user_id)
+        except TikTokError as exc:
+            await tg.send_message(chat_id, f"❌ TikTok OAuth belum dikonfigurasi: {exc}", main_menu(s))
+            return
+        await tg.send_message(
+            chat_id,
+            "🔐 *Hubungkan TikTok dulu*\n\nBuka tautan ini, izinkan akses posting video, lalu kembali ke bot dan tekan 📤 Export ke TikTok lagi.\n\n" + url,
+            main_menu(s),
+        )
+        return
+    try:
+        access = await _fresh_access_token(user_id)
+    except TikTokError as exc:
+        await tg.send_message(chat_id, f"❌ Token TikTok tidak bisa diperbarui: {exc}\n\nHubungkan ulang TikTok lewat tombol 📤 Export ke TikTok.", main_menu(s))
+        return
+    if access is None:
+        await tg.send_message(chat_id, "❌ Token TikTok kedaluwarsa. Hubungkan ulang TikTok lewat tombol 📤 Export ke TikTok.", main_menu(s))
+        return
+    try:
+        info = await creator_info(access)
+    except TikTokError as exc:
+        await tg.send_message(chat_id, f"❌ Gagal membaca info kreator TikTok: {exc}", main_menu(s))
+        return
+    options = info.get("privacy_level_options") or ["SELF_ONLY"]
+    await tg.send_message(chat_id, "📤 *Export ke TikTok*\n\nPilih siapa yang bisa melihat video ini.", export_privacy_keyboard(options))
+
+
+async def do_export(user_id, chat_id):
+    """Publish the finished grid to TikTok (called from the confirm button)."""
+    s = get_session(user_id)
+    if not s.result_path or not os.path.exists(s.result_path):
+        await tg.send_message(chat_id, "❌ Hasil sudah expired. Buat grid baru.", main_menu(s))
+        return
+    if not db.get_token(user_id):
+        await tg.send_message(chat_id, "❌ Akun TikTok belum terhubung. Tekan 📤 Export ke TikTok untuk menghubungkan.", main_menu(s))
+        return
+    privacy = s.pending_privacy or "SELF_ONLY"
+    asyncio.create_task(_run_export_job(user_id, chat_id, s.job_id, s.result_path, privacy))
+
+
+async def _run_export_job(user_id, chat_id, job_id, result_path, privacy_level):
+    reporter = await TelegramProgress(chat_id).start("Export ke TikTok")
+    try:
+        access = await _fresh_access_token(user_id)
+        if access is None:
+            raise TikTokError("akun TikTok belum terhubung atau token kedaluwarsa; hubungkan ulang TikTok")
+        reporter.schedule(10.0, "⬆️ Upload video ke TikTok...")
+        result = await direct_post_file(access, result_path, settings.tiktok_caption, privacy_level)
+        reporter.schedule(60.0, "⏳ Menunggu status publikasi TikTok...")
+        status = await wait_publish(access, result["publish_id"], timeout_sec=300)
+        code = (status.get("data", {}) or {}).get("status") or status.get("status") or "UNKNOWN"
+        if code != "PUBLISH_COMPLETE":
+            raise TikTokError(f"status publikasi TikTok: {code}")
+        if job_id:
+            db.upsert_job(job_id, user_id, "published", result_path=result_path)
+        cleanup_result(result_path)
+        s = get_session(user_id)
+        s.result_path = None
+        s.grid_ready = False
+        s.step = "EXPORTED"
+        await reporter.finish(
+            "Export selesai",
+            "Video grid berhasil dipublikasikan ke TikTok.\n\nFile di server sudah dihapus.",
+        )
+        await tg.send_message(chat_id, "Pilih langkah berikutnya:", main_menu(get_session(user_id)))
+    except Exception as e:
+        await reporter.fail("Export gagal", str(e)[:800])
+        await tg.send_message(chat_id, "❌ Export gagal. File grid tetap tersimpan di server selama masa retensi; kamu bisa mencoba lagi.", main_menu(get_session(user_id)))
 
 
 async def dispatch_update(update):
