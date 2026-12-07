@@ -6,6 +6,8 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
 
 from .config import settings
+from .security import verify_state
+from .services.tiktok import exchange_code, TikTokError
 from .storage.database import db
 from .bot.telegram import tg
 from .bot.handlers import dispatch_update
@@ -77,3 +79,36 @@ app = FastAPI(title="TikTok Grid Telegram Bot", lifespan=lifespan)
 async def health():
     return {"status": "ok", "telegram_configured": bool(settings.telegram_bot_token)}
 
+
+@app.get("/tiktok/callback", response_class=HTMLResponse)
+async def tiktok_callback(code: str = "", state: str = "", error: str = ""):
+    """TikTok OAuth callback (PRD §6).
+
+    TikTok redirects here after the user authorizes the app. The ``state``
+    value is the signed Telegram user id produced by
+    :func:`app.services.tiktok.connect_url`. The exchanged token is stored
+    encrypted (see :mod:`app.storage.database`); the user then returns to
+    Telegram and taps Export again.
+    """
+    if error:
+        return HTMLResponse(
+            f"<h1>TikTok authorization failed</h1><p>{error}</p>",
+            status_code=400,
+        )
+    if not code or not state:
+        raise HTTPException(status_code=400, detail="code/state tidak lengkap")
+    try:
+        telegram_user_id = verify_state(state)
+    except Exception:
+        raise HTTPException(status_code=400, detail="state tidak valid atau kedaluwarsa")
+    try:
+        token = await exchange_code(code)
+    except TikTokError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)[:300])
+    db.save_token(telegram_user_id, token)
+    return HTMLResponse(
+        "<h1>Akun TikTok terhubung</h1>"
+        "<p>Video dapat diekspor dari bot Telegram. Kembali ke Telegram dan tekan 📤 Export ke TikTok.</p>"
+    )
